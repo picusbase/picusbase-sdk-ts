@@ -26,7 +26,9 @@ async function pkceChallenge(verifier: string): Promise<string> {
 
 export class AuthClient {
   private callbackPromise?: Promise<boolean>;
-  private functionToken?: { token: string; expires_at: number };
+  private refreshPromise?: Promise<string | null>;
+  private functionToken?: { token: string; expires_at: number; user?: string };
+  private functionTokenPromise?: Promise<string | null>;
 
   constructor(private readonly config: PicusConfig) {}
 
@@ -58,6 +60,7 @@ export class AuthClient {
   logout(): void {
     localStorage.removeItem(SESSION_KEY);
     this.functionToken = undefined;
+    this.functionTokenPromise = undefined;
   }
 
   currentUser(): User | null {
@@ -76,6 +79,12 @@ export class AuthClient {
     const session = this.readSession();
     if (!session) return null;
     if (Date.now() < session.expires_at - 30_000) return session.access_token;
+    // Shared: a refresh token used twice at once can fail the second time, which would sign the user out.
+    this.refreshPromise ??= this.refresh(session).finally(() => (this.refreshPromise = undefined));
+    return this.refreshPromise;
+  }
+
+  private async refresh(session: Session): Promise<string | null> {
     if (!session.refresh_token) {
       this.logout();
       return null;
@@ -94,11 +103,31 @@ export class AuthClient {
     }
   }
 
-  /** Token for calling Picus Functions (audience `compute`), exchanged from the access token. */
+  /**
+   * Token for calling Picus Functions (audience `compute`), exchanged from the access token. Renewed in the background
+   * during its last 2 minutes, so calls only wait when there is no usable token.
+   */
   async computeToken(): Promise<string | null> {
     const token = await this.accessToken();
     if (!token) return null;
-    if (this.functionToken && Date.now() < this.functionToken.expires_at - 30_000) return this.functionToken.token;
+    const cached = this.functionToken;
+    const left = cached && cached.user === this.currentUser()?.id ? cached.expires_at - Date.now() : 0;
+    if (left > 120_000) return cached!.token;
+    if (!this.functionTokenPromise) {
+      const pending = this.exchangeFunctionToken(token).finally(() => {
+        if (this.functionTokenPromise === pending) this.functionTokenPromise = undefined;
+      });
+      this.functionTokenPromise = pending;
+    }
+    if (left > 30_000) {
+      this.functionTokenPromise.catch(() => undefined);
+      return cached!.token;
+    }
+    return this.functionTokenPromise;
+  }
+
+  private async exchangeFunctionToken(token: string): Promise<string> {
+    const user = this.currentUser()?.id;
     const res = await fetch(`${this.config.authUrl}/auth/token/exchange`, {
       method: 'POST',
       headers: {
@@ -110,8 +139,8 @@ export class AuthClient {
     });
     if (!res.ok) throw new Error(`Could not get a function token: ${await errorText(res)}`);
     const body = (await res.json()) as TokenResponse;
-    this.functionToken = { token: body.access_token, expires_at: Date.now() + (body.expires_in ?? 300) * 1000 };
-    return this.functionToken.token;
+    this.functionToken = { token: body.access_token, expires_at: Date.now() + (body.expires_in ?? 300) * 1000, user };
+    return body.access_token;
   }
 
   private async exchangeCallback(): Promise<boolean> {
