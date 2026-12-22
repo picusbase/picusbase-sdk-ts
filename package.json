@@ -1,6 +1,6 @@
 {
   "name": "picusbase-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript SDK for the PicusBase platform: sign-in, records, storage, functions",
   "license": "MIT",
   "type": "module",
