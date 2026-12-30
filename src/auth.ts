@@ -24,6 +24,9 @@ async function pkceChallenge(verifier: string): Promise<string> {
   return base64Url(new Uint8Array(digest));
 }
 
+/** The auth service answered that this grant is not valid. */
+class TokenRefused extends Error {}
+
 export class AuthClient {
   private callbackPromise?: Promise<boolean>;
   private refreshPromise?: Promise<string | null>;
@@ -97,7 +100,9 @@ export class AuthClient {
       });
       this.saveSession({ ...token, refresh_token: token.refresh_token ?? session.refresh_token }, session.client_id);
       return token.access_token;
-    } catch {
+    } catch (error) {
+      // No answer, or a server that is down, says nothing about the session: it stays for the next try.
+      if (!(error instanceof TokenRefused)) throw error;
       this.logout();
       return null;
     }
@@ -170,7 +175,10 @@ export class AuthClient {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`Sign-in failed: ${await errorText(res)}`);
+    if (!res.ok) {
+      const message = `Sign-in failed: ${await errorText(res)}`;
+      throw [400, 401, 403].includes(res.status) ? new TokenRefused(message) : new Error(message);
+    }
     return (await res.json()) as TokenResponse;
   }
 
