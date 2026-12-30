@@ -46,7 +46,9 @@ export type AggregateOptions = {
 
 export type Comment = { id: string; author_label: string; body: string; created_at?: string; mine: boolean };
 export type Member = { id: string; label: string };
-export type ActivityEntry = { actor_label: string; action: string; summary: string; created_at: string };
+/** One changed field; `from` and `to` are missing for image and json fields. */
+export type FieldChange = { field: string; from?: unknown; to?: unknown };
+export type ActivityEntry = { actor_label: string; action: string; summary: string; changes?: FieldChange[]; created_at: string };
 export type Attachment = {
   id: string;
   filename: string;
