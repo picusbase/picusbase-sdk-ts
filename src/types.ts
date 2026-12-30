@@ -14,6 +14,12 @@ export type EntityRecord<T = Record<string, unknown>> = {
   data: T;
   created_at: string | null;
   updated_at: string | null;
+  /** Version of the content, for `WriteOptions.ifMatch`. Not in the rows of `records.list`. */
+  etag?: string;
+};
+
+export type WriteOptions = {
+  ifMatch?: string;
 };
 
 export type FilterOp = 'eq' | 'ne' | 'contains' | 'starts_with' | 'gt' | 'gte' | 'lt' | 'lte' | 'empty' | 'not_empty';
