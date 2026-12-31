@@ -1,5 +1,5 @@
 import { AuthClient } from './auth.js';
-import { errorText } from './http.js';
+import { errorText, RecordChangedError } from './http.js';
 import type {
   ActivityEntry,
   AggregateOptions,
@@ -9,6 +9,7 @@ import type {
   ListOptions,
   Member,
   PicusConfig,
+  WriteOptions,
 } from './types.js';
 
 type RawBody = { contentType: string; filename: string };
@@ -56,19 +57,22 @@ export class PicusClient {
     list: <T = Record<string, unknown>>(entity: string, opts: ListOptions = {}) =>
       this.consoleApi<EntityRecord<T>[]>('GET', `/entities/${entity}/records?${listQuery(opts)}`),
     get: <T = Record<string, unknown>>(entity: string, id: string) =>
-      this.consoleApi<EntityRecord<T>>('GET', recordPath(entity, id)),
+      this.recordApi<T>('GET', recordPath(entity, id)),
     create: <T = Record<string, unknown>>(entity: string, data: Partial<T>) =>
-      this.consoleApi<EntityRecord<T>>('POST', `/entities/${entity}/records`, { data }),
-    /** Replaces EVERY field (missing ones become null) — send the whole record, or use `patch`. */
-    update: <T = Record<string, unknown>>(entity: string, id: string, data: Partial<T>) =>
-      this.consoleApi<EntityRecord<T>>('PATCH', recordPath(entity, id), { data }),
+      this.recordApi<T>('POST', `/entities/${entity}/records`, { data }),
+    /**
+     * Writes the given fields. With `ifMatch` (the `etag` of the record that was read) it throws
+     * `RecordChangedError` and writes nothing when the record has changed since.
+     */
+    update: <T = Record<string, unknown>>(entity: string, id: string, data: Partial<T>, opts: WriteOptions = {}) =>
+      this.recordApi<T>('PATCH', recordPath(entity, id), { data }, opts),
     /** Changes only the given fields (reads the current record first). */
     patch: async <T = Record<string, unknown>>(entity: string, id: string, changes: Partial<T>) => {
       const current = await this.consoleApi<EntityRecord<T>>('GET', recordPath(entity, id));
       return this.consoleApi<EntityRecord<T>>('PATCH', recordPath(entity, id), { data: { ...current.data, ...changes } });
     },
-    remove: (entity: string, id: string) =>
-      this.consoleApi<{ deleted: boolean; id: string }>('DELETE', recordPath(entity, id)),
+    remove: async (entity: string, id: string, opts: WriteOptions = {}): Promise<{ deleted: boolean; id: string }> =>
+      (await this.recordFetch('DELETE', recordPath(entity, id), undefined, opts)).json(),
     /** Rows of the group-by columns plus `metric_value`. */
     aggregate: (entity: string, opts: AggregateOptions) =>
       this.consoleApi<Record<string, unknown>[]>('GET', `/entities/${entity}/aggregate?${aggregateQuery(opts)}`),
@@ -152,8 +156,35 @@ export class PicusClient {
   }
 
   private async consoleApi<T>(method: string, path: string, body?: unknown, raw?: RawBody): Promise<T> {
+    const res = await this.consoleFetch(method, path, body, raw);
+    if (!res.ok) throw new Error(await errorText(res));
+    return (await res.json()) as T;
+  }
+
+  private async recordApi<T>(method: string, path: string, body?: unknown, opts: WriteOptions = {}) {
+    const res = await this.recordFetch(method, path, body, opts);
+    return { ...((await res.json()) as EntityRecord<T>), etag: res.headers.get('etag') ?? undefined };
+  }
+
+  private async recordFetch(method: string, path: string, body: unknown, { ifMatch }: WriteOptions): Promise<Response> {
+    const res = await this.consoleFetch(method, path, body, undefined, ifMatch ? { 'if-match': ifMatch } : {});
+    if (res.status === 412) {
+      const { error, current, changed_by, changed_at } = await res.json();
+      const etag = res.headers.get('etag') ?? undefined;
+      throw new RecordChangedError(error, { ...current, etag }, changed_by, changed_at);
+    }
+    if (!res.ok) throw new Error(await errorText(res));
+    return res;
+  }
+
+  private async consoleFetch(
+    method: string,
+    path: string,
+    body?: unknown,
+    raw?: RawBody,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
     const token = await this.auth.accessToken();
-    const headers: Record<string, string> = {};
     if (raw) {
       headers['content-type'] = raw.contentType;
       headers['x-filename'] = encodeURIComponent(raw.filename);
@@ -161,13 +192,11 @@ export class PicusClient {
       headers['content-type'] = 'application/json';
     }
     if (token) headers.authorization = `Bearer ${token}`;
-    const res = await fetch(`${this.config.consoleUrl}/platform/projects/${this.config.projectRef}${path}`, {
+    return fetch(`${this.config.consoleUrl}/platform/projects/${this.config.projectRef}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : raw ? (body as Blob) : JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(await errorText(res));
-    return (await res.json()) as T;
   }
 
   private callFunction<T>(functionKey: string, params: unknown): Promise<T> {

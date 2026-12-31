@@ -34,6 +34,7 @@ const orders = await picus.records.list<{ status: string }>('sales_order', {
 |---|---|
 | `auth` | `login`, `completeLogin`, `logout`, `currentUser`, `accessToken`, `computeToken`. |
 | `records` | `list`, `get`, `create`, `update`, `patch`, `remove`, `aggregate`. |
+| `RecordChangedError` | Thrown by `records.update` and `records.remove` with `{ ifMatch: record.etag }` when the record has changed since it was read. |
 | `recordExtras` | Comments, activity, attachments, tags, members and assignees of a record. |
 | `storage` | `uploadFile`, `fileUrl`. |
 | `functions` | `request`, `call`, `invoke`, `runAction`, `query`. |
